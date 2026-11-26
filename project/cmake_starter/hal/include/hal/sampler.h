@@ -3,40 +3,59 @@
 
 #include <stdbool.h>
 
+// Electrical & thermal thresholds
+#define THRESHOLD_OVERCURRENT_MA 1000.0f // 1.0 A hard current trip
+#define THRESHOLD_STALL_MA       600.0f  // Current draw indicating a jammed shaft
+#define THRESHOLD_RPM_MIN        15      // Minimum expected RPM when motor_speed > 0
+#define THRESHOLD_LOW_VOLTAGE_V  2.5f
+#define THRESHOLD_TEMP_WARN_C    55.0f
+#define THRESHOLD_TEMP_TRIP_C    70.0f
 
-// IMPORTANT: ALL OF THESE ARE CURRENTLY JUST PLACEHOLDER VALUES. PHYSICAL TESTING IS REQUIRED TO DETERMINE THE ACTUAL VALUES LATER
-#define THRESHOLD_OVERCURRENT_MA 1000.0f // hard current limit for short circuits
-#define THRESHOLD_STALL_MA 600.0f // current draw when shaft is jammed
-#define THRESHOLD_RPM_MIN 15  // min expected RPM when motor is spinning (speed > 0)
-#define THRESHOLD_VIBE_MAX 150 // max allowed deviation from resting accelerometer readings 
-#define ACCEL_RESTING_BASELINE 2048 // midpoint for 12-bit ADC (MCP3208)
+// Vibration thresholds (temporary until motor_signal.cpp RMS is ported)
+#define THRESHOLD_VIBE_MAX       150
+#define ACCEL_RESTING_BASELINE   512
 
 typedef enum {
     STATUS_OK = 0,
     FAULT_STALL = 1,
-    FAULT_CURRENT_OVERFLOW = 2,
-    FAULT_VIBRATION = 3
-} SystemStatus; 
+    FAULT_OVERCURRENT = 2,
+    FAULT_VIBRATION = 3,
+    FAULT_LOW_VOLTAGE = 4,
+    FAULT_OVERTEMP = 5,
+    FAULT_SENSOR_ERROR = 6
+} SystemStatus;
 
 typedef struct {
     int accel_x;
     int accel_y;
-    float current_ma; // current in milliamps
+    int accel_z;
+    float vib_rms;
+    bool vib_valid;
+    bool vib_fault;
+
+    float mic_rms;
+    bool mic_valid;
+    bool mic_warning;
+
+    float voltage_v;
+    float current_ma;
+    float temp_c;
+    bool temp_valid;
+    bool i2c_valid;
     int rpm;
-    int motor_speed; // track motor speed
+    int motor_speed;
     bool is_running;
 
-    // fault tracking 
     SystemStatus status;
     bool fault_active;
-    bool fault_detection_enabled; // feature for enabling and disabling fault detector
+    bool fault_detection_enabled;
 } SensorData;
 
 extern SensorData sharedData;
 
-void* background_sampler(void* arg);
 void sampler_init(void);
 void sampler_clear_fault(void);
-void sampler_enable_fault_detection(bool enabled);
+void sampler_set_fault_detection(bool enabled);
+void* background_sampler(void* arg);
 
-#endif 
+#endif

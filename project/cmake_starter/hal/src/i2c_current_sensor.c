@@ -1,170 +1,95 @@
 #include "hal/i2c_current_sensor.h"
 #include <fcntl.h>
-#include <unistd.h>
-#include <stdio.h>
-#include <sys/ioctl.h>
 #include <linux/i2c-dev.h>
+#include <linux/i2c.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
 
-// ---------------------------------
-//          THIS IS IMPORTANT
-//-----------------------------------
-//YOU HAVE TO SET THE MAXIMUM CURRENT THAT THE CHIP WILL SENSE, IT SETS UP THE CALLIBRATION FOR THE SENSOR
-static const float max_expected_current = 1.0 ;
-static const float shunt_resistance = 0.100;//this is on the INA219 current sensor
+#define I2C_DEVICE_PATH "/dev/i2c-1"
+#define INA219_ADDRESS  0x40
+#define REG_SHUNT_VOLT  0x01
+#define REG_BUS_VOLT    0x02
+#define SHUNT_OHMS      0.1f
 
-//THIS FILE ONLY WORKS WITH THE INA219 CURRENT SENSOR, it should most definately be changed if anyone uses anything else
+static int i2c_fd = -1;
 
-//this is the path to the i2c i plan on using, it could be changed for a different i2c channel
-#define I2C_PATH  "/dev/i2c-1"
-
-//these are the adresses of/in the current sensor
-static const uint8_t INA219_ADDRESS = 0x40;
-
-static const uint8_t shunt = 0x01;
-static const uint8_t power = 0x03; 
-static const uint8_t current = 0x04;
-
-int i2c_init(){
-
-    //this is opening the device file for the i2c
-    int f = open(I2C_PATH, O_RDWR);
-
-    //making sure it worked
-    if (f < 0){
-        printf("could not open the i2c folder\n");
-        
-        return -1;
+static bool read_register(uint8_t reg, uint16_t *out_value) {
+    if (i2c_fd < 0 || out_value == NULL) {
+        return false;
     }
 
-    //this is selecting the address for the current sensor
+    uint8_t buffer[2] = {0, 0};
+    struct i2c_msg messages[2];
+    memset(messages, 0, sizeof(messages));
 
-    if (ioctl(f, I2C_SLAVE, INA219_ADDRESS)<0){
-        printf("ioctl does not work\n");
-        close(f);
-        return -1;
+    // Write register pointer
+    messages[0].addr  = INA219_ADDRESS;
+    messages[0].flags = 0;
+    messages[0].len   = 1;
+    messages[0].buf   = &reg;
 
+    // Repeated-start read of 2 bytes (big-endian)
+    messages[1].addr  = INA219_ADDRESS;
+    messages[1].flags = I2C_M_RD;
+    messages[1].len   = 2;
+    messages[1].buf   = buffer;
+
+    struct i2c_rdwr_ioctl_data transaction;
+    memset(&transaction, 0, sizeof(transaction));
+    transaction.msgs  = messages;
+    transaction.nmsgs = 2;
+
+    if (ioctl(i2c_fd, I2C_RDWR, &transaction) != 2) {
+        return false;
     }
-    //sets up the config
-    i2c_config(f);
-    //sets up the calibration
-    i2c_calibration(f);
 
-    return f;
-
+    *out_value = (uint16_t)(((uint16_t)buffer[0] << 8) | buffer[1]);
+    return true;
 }
 
-//the 16 bit number to set up config, change this to change the settings
-static const uint16_t config = 0x0097;
-
-int i2c_config(int f){
-
-    uint8_t data[3];
-
-    data[0] = 0x00;
-    //getting the first 
-    data[1] = config >> 8;
-    data[2] = config & 0xFF;
-
-    if (write(f, data, 3) != 3){
-        return -1;
+bool i2c_sensor_init(void) {
+    if (i2c_fd >= 0) {
+        return true;
     }
 
-    return 1;
-
-
+    i2c_fd = open(I2C_DEVICE_PATH, O_RDWR);
+    if (i2c_fd < 0) {
+        perror("i2c_sensor_init: cannot open " I2C_DEVICE_PATH);
+        return false;
+    }
+    return true;
 }
 
+bool i2c_sensor_read(float *voltage_v, float *current_ma) {
+    uint16_t bus_reg = 0;
+    uint16_t shunt_raw = 0;
 
-int i2c_calibration(int f){
-
-    float  temp = max_expected_current/32768;
-
-    uint16_t calibration_number = 0.04096 / (temp*shunt_resistance);
-
-    uint8_t data[3];
-
-    data[0] = 0x05; 
-    data[1] = calibration_number >> 8;
-    data[2] = calibration_number & 0xFF;
-
-    if (write(f, data, 3) != 3){
-        return -1;
+    if (!read_register(REG_BUS_VOLT, &bus_reg) ||
+        !read_register(REG_SHUNT_VOLT, &shunt_raw)) {
+        return false;
     }
 
-    return 1;
+    // Bus voltage: bits [15:3], 4 mV per LSB
+    if (voltage_v != NULL) {
+        *voltage_v = (float)((bus_reg >> 3) & 0x1FFF) * 0.004f;
+    }
 
+    // Shunt voltage: signed 16-bit, 10 uV per LSB -> convert A to mA
+    if (current_ma != NULL) {
+        int16_t shunt_signed = (int16_t)shunt_raw;
+        float current_a = ((float)shunt_signed * 0.00001f) / SHUNT_OHMS;
+        *current_ma = current_a * 1000.0f;
+    }
+
+    return true;
 }
 
-int i2c_power(int f){
-
-    uint8_t buffer[2] = {0};
-
-    //writing to the power terminal in the current sensor
-
-    if (write(f, &power, 1) != 1){
-        return -1;
+void i2c_sensor_cleanup(void) {
+    if (i2c_fd >= 0) {
+        close(i2c_fd);
+        i2c_fd = -1;
     }
-    
-    if (read(f, buffer, sizeof(buffer)) != 2){
-        return -1;
-    }
-
-    //combining the two 8 bit values into a 16 bit
-    uint16_t result = ((uint16_t)buffer[0] << 8) | buffer[1];
-
-    return result;
-}    
-
-//essentially the same as i2c_power
-
-float i2c_current(int f){
-
-    uint8_t buffer[2] = {0};
-
-    
-    
-    if (write(f, &current, 1) != 1){
-        return -1;
-    }
-    
-    if (read(f, buffer, sizeof(buffer)) != 2){
-        return -1;
-    }
-
-    //combining the two 8 bit values into a 16 bit
-    int16_t result = (int16_t)(((uint16_t)buffer[0] << 8) | buffer[1]);
-
-    return result;
-}    
-
-//this closes the device file
-int i2c_cleanup(int f){
-
-    close(f);
-
-    //returns 1 for checking cleanup
-    return 1;
-
 }
-
-int i2c_shunt_voltage(int f){
-
-    uint8_t buffer[2] = {0};
-
-    
-
-    if (write(f, &shunt, 1) != 1){
-        return -1;
-    }
-    
-    if (read(f, buffer, sizeof(buffer)) != 2){
-        return -1;
-    }
-
-    //combining the two 8 bit values into a 16 bit
-    int16_t result = (int16_t)(((uint16_t)buffer[0] << 8) | buffer[1]);
-
-    return result;
-}    
-

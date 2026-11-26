@@ -1,13 +1,9 @@
-<!--HTML template for website/dashboard. Created using Chart.js library-->
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=0.5">
-    <title>
-        Vibration Diagnostics
-    </title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vibration Diagnostics</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
         body { font-family: system-ui, sans-serif; background: #121212; color: #fff; margin: 0; padding: 20px; }
@@ -15,48 +11,76 @@
         .panel { background: #1e1e1e; padding: 20px; border-radius: 8px; }
         .control-group { display: flex; align-items: center; gap: 15px; margin-top: 10px; }
         input[type="range"] { flex-grow: 1; }
-        #fault-indicator { 
-            padding: 15px; border-radius: 5px; text-align: center; font-weight: bold; 
-            background: #2e7d32; /* defaults to green / safe */
+        #fault-indicator {
+            padding: 15px; border-radius: 5px; text-align: center; font-weight: bold;
+            background: #2e7d32;
         }
-        .fault-active { background: #d32f2f !important; /* turns red on fault */ }
+        .fault-active { background: #d32f2f !important; }
+        .metrics-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 15px; }
+        .metric-card { background: #121212; padding: 10px; border-radius: 6px; }
+        .metric-card small { color: #aaa; }
+        .metric-card strong { font-size: 1.2em; }
+        #fault-tips {
+            display: none; margin-top: 12px; padding: 12px; background: #2c1515;
+            border-left: 4px solid #d32f2f; border-radius: 4px; font-size: 0.9em;
+        }
+        #reset-btn {
+            padding: 8px 16px; background: #1976d2; color: #fff; border: none;
+            border-radius: 4px; cursor: pointer; font-weight: bold;
+        }
+        #reset-btn:hover { background: #1565c0; }
     </style>
 </head>
-
 <body>
-    <h2>Motor Fault Vibration Diagnostics</h2>
+    <h2>Motor Fault &amp; Vibration Diagnostics</h2>
 
     <div class="grid">
-        <!-- controls & status -->
+        <!-- Controls & Status -->
         <div class="panel">
             <h3>System Status</h3>
             <div id="fault-indicator">SYSTEM NORMAL</div>
+            <div id="fault-tips"></div>
 
-            <!-- CUSTOM DEBUGGING TIPS BOX-->
-            <div id="fault-tips" style="display: none; margin-top: 12px; padding: 12px; background: #2c1515; border-left: 4px solid #d32f2f; border-radius: 4px; font-size: 0.9em;"></div>
+            <div class="metrics-grid">
+                <div class="metric-card">
+                    <small>Voltage</small><br>
+                    <strong id="val-voltage">—</strong> V
+                </div>
+                <div class="metric-card">
+                    <small>Temperature</small><br>
+                    <strong id="val-temp">—</strong> °C
+                </div>
+                <div class="metric-card">
+                    <small>Vibration RMS</small><br>
+                    <strong id="val-vib">—</strong> <small>(limit 55)</small>
+                </div>
+                <div class="metric-card">
+                    <small>Acoustic RMS</small><br>
+                    <strong id="val-mic">—</strong>
+                    <span id="mic-badge" style="margin-left: 6px; font-size: 0.8em; color: #69f0ae;">NORMAL</span>
+                </div>
+            </div>
 
-            <div class = "control-group" style="margin-top: 15px;">
-                <button id = "reset-btn" style="padding: 8px 16px; background: #1976d2; color: #fff; border: none; border-radius: 4px; cursor: pointer;">
-                    Reset fault system
-                </button>
-                <label style ="cursor: pointer;">
+            <div class="control-group" style="margin-top: 15px;">
+                <button id="reset-btn">Reset Fault</button>
+                <label style="cursor: pointer;">
                     <input type="checkbox" id="fault-toggle" checked> Fault Detection Enabled
                 </label>
             </div>
-            
-            <h3 style="margin-top: 30px;">Motor Control</h3>
+
+            <h3 style="margin-top: 25px;">Motor Control</h3>
             <div class="control-group">
                 <label>Speed: <span id="speed-val">0</span>%</label>
                 <input type="range" id="motor-speed" min="0" max="100" value="0">
             </div>
         </div>
 
-        <!-- current & RPM Chart -->
+        <!-- Current & RPM Chart -->
         <div class="panel">
             <canvas id="motorChart"></canvas>
         </div>
 
-        <!-- vibration/acceleration chart (spans bottom) -->
+        <!-- Vibration / Acceleration Chart -->
         <div class="panel" style="grid-column: span 2;">
             <canvas id="vibrationChart" height="100"></canvas>
         </div>

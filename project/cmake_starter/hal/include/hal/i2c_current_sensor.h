@@ -1,16 +1,12 @@
 #ifndef I2C_CURRENT_SENSOR_H
 #define I2C_CURRENT_SENSOR_H
 
-int i2c_init(void);
+#include <stdbool.h>
 
-float i2c_current(int f);
-int i2c_config(int f);
+bool i2c_sensor_init(void);
 
-int i2c_calibration(int f);
+bool i2c_sensor_read(float *voltage_v, float *current_ma);
 
-int i2c_power(int f);
-
-int i2c_cleanup(int f);
-
+void i2c_sensor_cleanup(void);
 
 #endif
