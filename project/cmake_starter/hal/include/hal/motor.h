@@ -3,9 +3,14 @@
 
 #include <stdbool.h>
 
-void motor_init(void);
-void motor_set_speed(int speed);
-void motor_set_dir(bool forward);
+bool motor_init(void);
+
+void motor_run(int duty_percent, bool forward);
+
+void motor_set_speed(int duty_percent);
+
 void motor_stop(void);
+
+void motor_cleanup(void);
 
 #endif

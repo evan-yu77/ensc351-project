@@ -1,9 +1,11 @@
+const $ = id => document.getElementById(id);
+
 const FAULT_INFO = {
     1: {
         title: "[Code 1] MOTOR STALLED (High Current, Low RPM)",
         tips: [
             "Check for physical jams or tangles on the motor shaft.",
-            "Verify the encoder disk hasn't slipped off.",
+            "Verify the encoder disk and C1 signal wire on gpiochip0 line 7.",
             "PWM duty cycle may be too low for the current load."
         ]
     },
@@ -43,111 +45,197 @@ const FAULT_INFO = {
         title: "[Code 6] I2C SENSOR READ FAILURE (INA219)",
         tips: [
             "Check SDA/SCL wiring on /dev/i2c-1 (address 0x40).",
-            "Run 'i2cdetect -y 1' to verify the INA219 responds.",
+            "Run 'i2cdetect -y -r 1' to verify the INA219 responds.",
             "Confirm 3.3V logic power and common ground to the INA219."
         ]
     }
 };
 
-const ctxVib = document.getElementById('vibrationChart').getContext('2d');
-const vibChart = new Chart(ctxVib, {
-    type: 'line',
-    data: {
-        labels: [],
-        datasets: [
-            { label: 'Accel X', borderColor: '#ff5252', data: [], tension: 0.2 },
-            { label: 'Accel Y', borderColor: '#448aff', data: [], tension: 0.2 }
-        ]
-    },
-    options: { animation: false, scales: { x: { display: false } } }
-});
+const hist = [];
+const currentSamples = [];
+const eventLog = [];
+let tickCount = 0;
+let lastFaultCode = 0;
+let lastMicWarning = false;
 
-const ctxMotor = document.getElementById('motorChart').getContext('2d');
-const motorChart = new Chart(ctxMotor, {
-    type: 'line',
-    data: {
-        labels: [],
-        datasets: [
-            { label: 'Current (mA)', borderColor: '#ffeb3b', data: [], tension: 0.2 },
-            { label: 'RPM', borderColor: '#69f0ae', data: [], tension: 0.2 }
-        ]
-    },
-    options: { animation: false, scales: { x: { display: false } } }
-});
+function logEvent(msg) {
+    const stamp = new Date().toLocaleTimeString('en-GB', { hour12: false });
+    eventLog.push(`${stamp}  ${msg}`);
+    if (eventLog.length > 15) eventLog.shift();
+    $('events').textContent = eventLog.slice().reverse().join('\n');
+}
 
-const speedSlider = document.getElementById('motor-speed');
-const speedVal = document.getElementById('speed-val');
+function smoothCurrent(value) {
+    if (value === null || !Number.isFinite(Number(value))) {
+        currentSamples.length = 0;
+        return null;
+    }
+    currentSamples.push(Number(value));
+    if (currentSamples.length > 5) currentSamples.shift();
+    return currentSamples.reduce((a, b) => a + b, 0) / currentSamples.length;
+}
+
+function drawChart() {
+    for (const [id, key, scale] of [['currentLine', 'current_ma', 1000], ['voltageLine', 'voltage_v', 6]]) {
+        const pts = hist.map((p, i) => {
+            const v = p[key];
+            if (v === null) return '';
+            const x = (i * 660) / 119;
+            const y = 190 - (Math.min(Math.max(v, 0), scale) / scale) * 180;
+            return `${x.toFixed(1)},${y.toFixed(1)}`;
+        }).join(' ');
+        $(id).setAttribute('points', pts);
+    }
+}
 
 const ws = new WebSocket(`ws://${window.location.hostname}:8080/ws`);
 
+ws.onopen = () => {
+    $('connection').textContent = '● LIVE';
+    $('connection').style.color = '#4de1b1';
+    logEvent('Connected to BeagleY-AI C HAL daemon');
+};
+
+ws.onclose = () => {
+    $('connection').textContent = '● OFFLINE';
+    $('connection').style.color = '#ff8888';
+    logEvent('WebSocket disconnected');
+};
+
 ws.onmessage = (event) => {
-    const data = JSON.parse(event.data);
-    const time = new Date().toLocaleTimeString();
+    const d = JSON.parse(event.data);
 
-    vibChart.data.labels.push(time);
-    vibChart.data.datasets[0].data.push(data.accel_x);
-    vibChart.data.datasets[1].data.push(data.accel_y);
-
-    motorChart.data.labels.push(time);
-    motorChart.data.datasets[0].data.push(data.current_ma);
-    motorChart.data.datasets[1].data.push(data.rpm);
-
-    if (vibChart.data.labels.length > 75) {
-        vibChart.data.labels.shift();
-        vibChart.data.datasets.forEach(ds => ds.data.shift());
-        motorChart.data.labels.shift();
-        motorChart.data.datasets.forEach(ds => ds.data.shift());
+    if (d.type === 'cmd_reply') {
+        if (!d.ok) {
+            $('error').textContent = d.message;
+        } else {
+            $('error').textContent = '';
+        }
+        logEvent(d.message.replace(/^(OK|ERROR):\s*/, ''));
+        return;
     }
 
-    vibChart.update();
-    motorChart.update();
+    const smoothedCurrent = smoothCurrent(d.current_ma);
 
-    document.getElementById('val-voltage').textContent = data.voltage_v.toFixed(2);
-    document.getElementById('val-temp').textContent = data.temp_c.toFixed(1);
-    document.getElementById('val-vib').textContent = data.vib_rms.toFixed(1);
-    document.getElementById('val-mic').textContent = data.mic_rms.toFixed(0);
+    $('voltage').textContent = d.voltage_v.toFixed(2);
+    $('current').textContent = smoothedCurrent === null ? '—' : smoothedCurrent.toFixed(0);
+    $('temperature').textContent = d.temp_c === null ? '—' : d.temp_c.toFixed(1);
+    $('rpm').textContent = d.rpm;
+    $('rpm-note').textContent = `Encoder pulses: ${d.encoder_pulses} · ${d.encoder_hz.toFixed(1)} Hz`;
 
-    const micBadge = document.getElementById('mic-badge');
-    if (data.mic_warning) {
-        micBadge.textContent = "ABNORMAL NOISE";
-        micBadge.style.color = "#ff5252";
+    const stateEl = $('motor-state');
+    if (d.fault && FAULT_INFO[d.fault_code]) {
+        stateEl.textContent = `⚠ FAULT LATCHED · ${FAULT_INFO[d.fault_code].title}`;
+        stateEl.classList.add('fault');
+    } else if (d.running) {
+        const remText = d.continuous ? 'CONTINUOUS' : `${d.remaining_s.toFixed(1)}s remaining`;
+        stateEl.textContent = `● RUNNING ${d.direction.toUpperCase()} · ${d.duty}% · ${remText}`;
+        stateEl.classList.remove('fault');
     } else {
-        micBadge.textContent = "NORMAL";
-        micBadge.style.color = "#69f0ae";
+        stateEl.textContent = '■ MOTOR STOPPED';
+        stateEl.classList.remove('fault');
     }
 
-    const faultIndicator = document.getElementById('fault-indicator');
-    const faultTips = document.getElementById('fault-tips');
+    const vibFault = d.fault_code === 3 || d.vib_rms > 55;
+    $('vib-rms').textContent = d.vib_rms.toFixed(1);
+    $('vib-state').textContent = vibFault ? '⚠ EXCESSIVE VIBRATION' : '● NORMAL';
+    $('vib-state').style.color = vibFault ? '#ff7777' : '#5de2c1';
 
-    if (data.fault && FAULT_INFO[data.fault_code]) {
-        const info = FAULT_INFO[data.fault_code];
-        faultIndicator.textContent = `FAULT DETECTED: ${info.title}`;
-        faultIndicator.classList.add('fault-active');
-
-        faultTips.innerHTML =
-            `<strong>Debugging Tips:</strong><ul style="margin: 6px 0 0 18px; padding: 0;">` +
-            info.tips.map(tip => `<li>${tip}</li>`).join('') +
-            `</ul>`;
-        faultTips.style.display = 'block';
-
-        speedSlider.value = 0;
-        speedVal.innerText = 0;
+    $('mic-rms').textContent = d.mic_rms.toFixed(0);
+    $('mic-bar').style.width = `${Math.min(100, (d.mic_rms / 6000) * 100)}%`;
+    $('mic-bar').style.background = d.mic_warning ? '#ff676e' : '#51dbc0';
+    if (d.mic_rms < 25) {
+        $('mic-state').textContent = 'NO USABLE SIGNAL';
+        $('mic-state').style.color = '#ffbd75';
+    } else if (d.mic_warning) {
+        $('mic-state').textContent = '⚠ ABNORMAL NOISE';
+        $('mic-state').style.color = '#ff676e';
     } else {
-        faultIndicator.textContent = "SYSTEM NORMAL";
-        faultIndicator.classList.remove('fault-active');
-        faultTips.style.display = 'none';
+        $('mic-state').textContent = d.running ? '● MONITORING' : '● READY';
+        $('mic-state').style.color = '#51dbc0';
+    }
+
+    const warnings = [];
+    if (d.fault && FAULT_INFO[d.fault_code]) {
+        const info = FAULT_INFO[d.fault_code];
+        warnings.push(info.title);
+        info.tips.forEach(tip => warnings.push(`Tip: ${tip}`));
+    }
+    if (d.temp_c === null) warnings.push('Temperature sensor unavailable');
+    else if (d.temp_warn && d.temp_c < 70) warnings.push(`High motor temperature: ${d.temp_c.toFixed(1)} °C`);
+    if (d.mic_warning) warnings.push('ABNORMAL MOTOR NOISE: acoustic intensity exceeds 4000 RMS');
+
+    const alertsEl = $('alerts');
+    alertsEl.innerHTML = '';
+    if (warnings.length === 0) {
+        const li = document.createElement('li');
+        li.className = 'ok';
+        li.textContent = 'All monitored readings within configured limits';
+        alertsEl.append(li);
+    } else {
+        warnings.forEach(text => {
+            const li = document.createElement('li');
+            li.textContent = text;
+            alertsEl.append(li);
+        });
+    }
+
+    if (d.fault_code !== lastFaultCode) {
+        if (d.fault_code > 0 && FAULT_INFO[d.fault_code]) {
+            logEvent(`SAFETY STOP: ${FAULT_INFO[d.fault_code].title}`);
+        } else if (lastFaultCode > 0) {
+            logEvent('Fault cleared; system ready');
+        }
+        lastFaultCode = d.fault_code;
+    }
+    if (d.mic_warning !== lastMicWarning) {
+        logEvent(d.mic_warning ? 'ACOUSTIC WARNING: unusually loud motor noise' : 'Acoustic level returned to normal');
+        lastMicWarning = d.mic_warning;
+    }
+
+    if (++tickCount >= 5) {
+        tickCount = 0;
+        hist.push({ current_ma: smoothedCurrent, voltage_v: d.voltage_v });
+        if (hist.length > 120) hist.shift();
+        drawChart();
     }
 };
 
-speedSlider.addEventListener('input', (e) => {
-    speedVal.innerText = e.target.value;
-    ws.send(JSON.stringify({ command: 'speed', value: parseInt(e.target.value, 10) }));
+const dutySlider = $('duty');
+dutySlider.addEventListener('input', () => {
+    $('dutyLabel').textContent = `${dutySlider.value}%`;
 });
 
-document.getElementById('reset-btn').addEventListener('click', () => {
+$('start').addEventListener('click', () => {
+    $('error').textContent = '';
+    ws.send(JSON.stringify({
+        command: 'start',
+        duty: Number(dutySlider.value),
+        direction: $('direction').value,
+        seconds: Number($('seconds').value)
+    }));
+});
+
+$('continuous').addEventListener('click', () => {
+    $('error').textContent = '';
+    ws.send(JSON.stringify({
+        command: 'start',
+        duty: Number(dutySlider.value),
+        direction: $('direction').value,
+        seconds: 0
+    }));
+});
+
+$('stop').addEventListener('click', () => {
+    $('error').textContent = '';
+    ws.send(JSON.stringify({ command: 'stop' }));
+});
+
+$('reset-btn').addEventListener('click', () => {
+    $('error').textContent = '';
     ws.send(JSON.stringify({ command: 'reset' }));
 });
 
-document.getElementById('fault-toggle').addEventListener('change', (e) => {
+$('fault-toggle').addEventListener('change', (e) => {
     ws.send(JSON.stringify({ command: 'fault_toggle', enabled: e.target.checked }));
 });

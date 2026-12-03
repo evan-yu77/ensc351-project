@@ -7,7 +7,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-void* udp_network_thread(void* arg) {
+void *udp_network_thread(void *arg) {
     (void)arg;
 
     int sockfd;
@@ -41,38 +41,56 @@ void* udp_network_thread(void* arg) {
         buffer[n] = '\0';
 
         char response[512];
-        int motorSpeed = 0;
+        int duty = 0;
+        char dir_str[16] = {0};
+        float seconds = 0.0f;
 
-        if (sscanf(buffer, "speed %d", &motorSpeed) == 1) {
-            if (sharedData.fault_active) {
+        if (sscanf(buffer, "start %d %15s %f", &duty, dir_str, &seconds) == 3) {
+            bool forward = (strcmp(dir_str, "forward") == 0);
+            if (!forward && strcmp(dir_str, "reverse") != 0) {
                 snprintf(response, sizeof(response),
-                         "ERROR: Active fault (Code %d). Send 'reset' first.\n",
-                         sharedData.status);
-            } else if (motorSpeed < 0 || motorSpeed > 100) {
-                snprintf(response, sizeof(response),
-                         "Invalid motor speed. Must be between 0 and 100.\n");
+                         "ERROR: Direction must be forward or reverse.\n");
             } else {
-                sharedData.motor_speed = motorSpeed;
-                snprintf(response, sizeof(response),
-                         "Motor speed set to %d\n", motorSpeed);
+                char err[160] = {0};
+                if (sampler_start_motor(duty, forward, seconds, err, sizeof(err))) {
+                    snprintf(response, sizeof(response),
+                             "OK: Motor START %s, %d%%, %.1fs\n", dir_str, duty, seconds);
+                } else {
+                    snprintf(response, sizeof(response), "ERROR: %s\n", err);
+                }
             }
+        } else if (strncmp(buffer, "stop", 4) == 0) {
+            sampler_stop_motor("Manual stop");
+            snprintf(response, sizeof(response), "OK: Motor stopped\n");
         } else if (strncmp(buffer, "reset", 5) == 0) {
             sampler_clear_fault();
-            snprintf(response, sizeof(response), "Fault cleared. System ready.\n");
+            snprintf(response, sizeof(response), "OK: Fault cleared. System ready.\n");
         } else if (strncmp(buffer, "fault on", 8) == 0) {
             sampler_set_fault_detection(true);
-            snprintf(response, sizeof(response), "FAULT DETECTION ENABLED\n");
+            snprintf(response, sizeof(response), "OK: Fault detection enabled\n");
         } else if (strncmp(buffer, "fault off", 9) == 0) {
             sampler_set_fault_detection(false);
-            snprintf(response, sizeof(response), "FAULT DETECTION DISABLED\n");
+            snprintf(response, sizeof(response), "OK: Fault detection disabled\n");
         } else {
+            if (strncmp(buffer, "? live", 6) == 0) {
+                sampler_record_heartbeat();
+            }
+
+            SensorData snap = sampler_get_snapshot();
             snprintf(response, sizeof(response),
                      "Accel X: %d, Accel Y: %d, VibRMS: %.1f, MicRMS: %.1f, MicWarn: %d, "
-                     "Voltage: %.2f, Current (mA): %.1f, Temp: %.1f, RPM: %d, Speed: %d, Fault: %d\n",
-                     sharedData.accel_x, sharedData.accel_y, sharedData.vib_rms,
-                     sharedData.mic_rms, sharedData.mic_warning ? 1 : 0,
-                     sharedData.voltage_v, sharedData.current_ma, sharedData.temp_c,
-                     sharedData.rpm, sharedData.motor_speed, sharedData.status);
+                     "Voltage: %.2f, Current (mA): %.1f, Temp: %.1f, TempValid: %d, TempWarn: %d, "
+                     "RPM: %d, EncHz: %.2f, Pulses: %ld, Running: %d, Speed: %d, "
+                     "Dir: %s, Cont: %d, Rem: %.1f, Fault: %d\n",
+                     snap.accel_x, snap.accel_y, snap.vib_rms,
+                     snap.mic_rms, snap.mic_warning ? 1 : 0,
+                     snap.voltage_v, snap.current_ma, snap.temp_c,
+                     snap.temp_valid ? 1 : 0, snap.temp_warn ? 1 : 0,
+                     snap.rpm, snap.encoder_hz, snap.encoder_pulses,
+                     snap.motor_running ? 1 : 0, snap.motor_speed,
+                     snap.motor_forward ? "forward" : "reverse",
+                     snap.continuous_mode ? 1 : 0, snap.remaining_s,
+                     snap.status);
         }
 
         sendto(sockfd, response, strlen(response), 0,

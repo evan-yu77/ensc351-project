@@ -1,91 +1,347 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Vibration Diagnostics</title>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <style>
-        body { font-family: system-ui, sans-serif; background: #121212; color: #fff; margin: 0; padding: 20px; }
-        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-        .panel { background: #1e1e1e; padding: 20px; border-radius: 8px; }
-        .control-group { display: flex; align-items: center; gap: 15px; margin-top: 10px; }
-        input[type="range"] { flex-grow: 1; }
-        #fault-indicator {
-            padding: 15px; border-radius: 5px; text-align: center; font-weight: bold;
-            background: #2e7d32;
-        }
-        .fault-active { background: #d32f2f !important; }
-        .metrics-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 15px; }
-        .metric-card { background: #121212; padding: 10px; border-radius: 6px; }
-        .metric-card small { color: #aaa; }
-        .metric-card strong { font-size: 1.2em; }
-        #fault-tips {
-            display: none; margin-top: 12px; padding: 12px; background: #2c1515;
-            border-left: 4px solid #d32f2f; border-radius: 4px; font-size: 0.9em;
-        }
-        #reset-btn {
-            padding: 8px 16px; background: #1976d2; color: #fff; border: none;
-            border-radius: 4px; cursor: pointer; font-weight: bold;
-        }
-        #reset-btn:hover { background: #1565c0; }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MFDS | Motor Laboratory</title>
+<style>
+:root {
+    color-scheme: dark;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --red: #ef445a;
+    --red-bright: #ff6276;
+    --cyan: #52d6f5;
+    --green: #4de1b1;
+    --border: rgba(151,174,205,.14);
+    --text: #f1f5fc;
+    --muted: #899bb4;
+}
+* { box-sizing: border-box; }
+body {
+    max-width: 1500px;
+    margin: 0 auto;
+    padding: 34px 42px 55px;
+    min-height: 100vh;
+    color: var(--text);
+    background:
+        radial-gradient(ellipse at 95% 0%, rgba(225,47,76,.13), transparent 38%),
+        radial-gradient(ellipse at 5% 75%, rgba(36,109,181,.09), transparent 45%),
+        #080d15;
+    background-attachment: fixed;
+}
+header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-bottom: 32px;
+    padding: 20px 0 28px;
+    border-bottom: 1px solid rgba(239,68,90,.18);
+}
+header h1 {
+    margin: 0;
+    font-size: clamp(25px, 3vw, 39px);
+    font-weight: 850;
+    letter-spacing: -1.5px;
+    line-height: 1.15;
+    color: #f5f9ff;
+}
+header h1 span { color: var(--red-bright); }
+header p { margin: 10px 0 0; color: var(--muted); font-size: 13px; letter-spacing: .5px; }
+.tag {
+    padding: 12px 18px;
+    border-radius: 100px;
+    border: 1px solid rgba(77,225,177,.25);
+    background: rgba(22,70,56,.3);
+    color: var(--green);
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    font-size: 11px;
+}
+.grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 17px; }
+.card, .panel {
+    position: relative;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 25px;
+}
+.card {
+    min-height: 160px;
+    background: linear-gradient(145deg, rgba(24,34,49,.98), rgba(13,21,34,.98));
+    box-shadow: 0 14px 35px rgba(0,0,0,.17), inset 0 1px 0 rgba(255,255,255,.035);
+    transition: transform .22s ease, border-color .22s ease, box-shadow .22s ease;
+}
+.card::before {
+    content: "";
+    position: absolute;
+    top: 0; left: 22px; right: 22px; height: 2px;
+    opacity: .55;
+}
+.card:nth-child(1)::before { background: linear-gradient(90deg, transparent, var(--red), transparent); }
+.card:nth-child(2)::before { background: linear-gradient(90deg, transparent, var(--cyan), transparent); }
+.card:nth-child(3)::before { background: linear-gradient(90deg, transparent, var(--green), transparent); }
+.card:nth-child(4)::before { background: linear-gradient(90deg, transparent, #b493ff, transparent); }
+.card:hover {
+    transform: translateY(-3px);
+    border-color: rgba(239,68,90,.3);
+    box-shadow: 0 12px 30px rgba(0,0,0,.22), 0 0 20px rgba(239,68,90,.035);
+}
+.card small {
+    color: #92a4bd;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 1.3px;
+    text-transform: uppercase;
+}
+.value {
+    margin-top: 19px;
+    font-size: clamp(29px, 3vw, 45px);
+    font-weight: 850;
+    letter-spacing: -1.2px;
+    line-height: 1.2;
+    color: #f7f9ff;
+    font-variant-numeric: tabular-nums;
+}
+.unit { font-size: 15px; font-weight: 600; color: #91a2bb; letter-spacing: 0; }
+#rpm-note { display: block; margin-top: 12px; color: #6685a6; font-size: 11px; text-transform: none; letter-spacing: 0; }
+.panel {
+    background: linear-gradient(145deg, rgba(22,32,47,.98), rgba(11,18,30,.98));
+    box-shadow: 0 10px 28px rgba(0,0,0,.13), inset 0 1px 0 rgba(255,255,255,.025);
+}
+.panel h2 { margin: 0 0 24px; color: #ecf5ff; font-size: 17px; font-weight: 800; letter-spacing: -.3px; }
+.layout {
+    display: grid;
+    grid-template-columns: 1.45fr 1fr;
+    gap: 17px;
+    margin-top: 17px;
+    align-items: start;
+}
+.layout > .panel { align-self: start; height: auto; min-height: 0; }
+.muted, label { color: #91a7c2; }
+label { display: block; font-size: 12px; font-weight: 700; letter-spacing: .3px; margin-bottom: 8px; }
+.row { display: flex; align-items: center; gap: 15px; justify-content: space-between; }
+.row strong { color: #56e7d1; font-size: 18px; font-variant-numeric: tabular-nums; }
+.inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-top: 17px; }
+input:not([type=range]):not([type=checkbox]), select {
+    width: 100%;
+    background: #0b1421;
+    border: 1px solid #2b3a51;
+    color: #eef4ff;
+    border-radius: 11px;
+    padding: 13px 14px;
+    font-size: 14px;
+}
+input:focus, select:focus { outline: none; border-color: var(--red); box-shadow: 0 0 0 3px rgba(239,68,90,.1); }
+input[type=range] { width: 100%; padding: 10px 0; accent-color: var(--red); cursor: pointer; }
+.buttons { display: flex; gap: 11px; margin-top: 22px; margin-bottom: 12px; flex-wrap: wrap; }
+.buttons button { flex: 1; }
+button {
+    min-height: 49px;
+    padding: 14px 14px;
+    border: 1px solid transparent;
+    border-radius: 11px;
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: .4px;
+    cursor: pointer;
+    transition: transform .18s ease, filter .18s ease, box-shadow .18s ease;
+}
+button:hover:not(:disabled) { transform: translateY(-2px); filter: brightness(1.08); }
+button:active:not(:disabled) { transform: scale(.97); }
+#start { background: linear-gradient(135deg, #67edbc, #28c995); color: #041b13; box-shadow: 0 5px 18px rgba(40,201,149,.1); }
+#continuous { background: linear-gradient(135deg, #62b6ff, #446ee2); color: white; box-shadow: 0 5px 18px rgba(68,110,226,.12); }
+#stop { background: linear-gradient(135deg, #ff6677, #d92f4c); color: white; border-color: rgba(255,125,145,.25); box-shadow: 0 5px 20px rgba(239,68,90,.16); }
+.safety-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(151,174,205,.12);
+    flex-wrap: wrap;
+}
+#reset-btn {
+    min-height: 38px;
+    padding: 8px 14px;
+    background: #1a2940;
+    border: 1px solid rgba(98,182,255,.35);
+    color: #b7dcff;
+    font-size: 12px;
+}
+.toggle-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    cursor: pointer;
+    color: #c7d6ea;
+    font-size: 12px;
+}
+.toggle-label input { accent-color: var(--green); }
+.state {
+    border-radius: 12px;
+    border: 1px solid rgba(77,225,177,.17);
+    padding: 17px 18px;
+    margin-top: 20px;
+    background: linear-gradient(90deg, rgba(22,65,56,.4), rgba(11,31,37,.3));
+    color: #64eac2;
+    font-weight: 750;
+    font-size: 13px;
+    letter-spacing: .5px;
+}
+.state.fault {
+    border-color: rgba(239,68,90,.45);
+    background: linear-gradient(90deg, rgba(120,24,38,.5), rgba(45,14,22,.4));
+    color: #ff98a4;
+}
+.chart {
+    width: 100%;
+    height: 260px;
+    display: block;
+    background: linear-gradient(180deg, #0c1725, #09111d);
+    border: 1px solid rgba(127,155,195,.16);
+    border-radius: 14px;
+}
+.legend { display: flex; gap: 22px; font-size: 12px; color: #9eb5d0; flex-wrap: wrap; margin-top: 17px; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; box-shadow: 0 0 12px currentColor; }
+.alerts { margin: 0; padding-left: 16px; color: #ffc1ca; font-size: 13px; line-height: 1.8; min-height: 30px; list-style: none; }
+.alerts li { border-left: 2px solid var(--red); padding-left: 12px; margin-bottom: 8px; }
+.alerts li.ok { border-left-color: var(--green); color: #8de6c9; }
+.log { font-size: 12px; color: #9caec6; line-height: 1.9; white-space: pre-line; max-height: 230px; overflow: auto; }
+.foot { color: #788ba5; font-size: 11px; line-height: 1.8; margin-top: 15px; margin-bottom: 0; }
+#error { margin-top: 12px; color: var(--red-bright); font-size: 13px; font-weight: 750; }
+#vib-rms { color: var(--cyan); }
+#vib-state, #mic-state { font-size: 12px; letter-spacing: .7px; font-weight: 850; }
+#mic-rms { color: #f4f7ff; }
+.bar-track { height: 10px; background: #071522; border-radius: 15px; margin-top: 18px; overflow: hidden; }
+#mic-bar { height: 100%; width: 0%; background: #51dbc0; border-radius: 10px; transition: width .25s; }
+@media(max-width: 1000px) {
+    body { padding: 24px; }
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .layout { grid-template-columns: 1fr; }
+}
+@media(max-width: 600px) {
+    body { padding: 14px; }
+    .grid { gap: 10px; }
+    .card, .panel { padding: 17px; border-radius: 15px; }
+    .inputs { grid-template-columns: 1fr; }
+    .buttons { flex-direction: column; }
+    .chart { height: 200px; }
+}
+</style>
 </head>
 <body>
-    <h2>Motor Fault &amp; Vibration Diagnostics</h2>
+<header>
+    <div>
+        <h1>&#9881; MOTOR LAB <span>/ MFDS</span></h1>
+        <p>ENSC 351 · Real-time diagnostics &amp; motor control</p>
+    </div>
+    <div class="tag" id="connection">&#9679; CONNECTING</div>
+</header>
 
-    <div class="grid">
-        <!-- Controls & Status -->
-        <div class="panel">
-            <h3>System Status</h3>
-            <div id="fault-indicator">SYSTEM NORMAL</div>
-            <div id="fault-tips"></div>
+<section class="grid">
+    <div class="card"><small>VOLTAGE</small><div class="value"><span id="voltage">—</span> <span class="unit">V</span></div></div>
+    <div class="card"><small>CURRENT</small><div class="value"><span id="current">—</span> <span class="unit">mA</span></div></div>
+    <div class="card"><small>TEMPERATURE</small><div class="value"><span id="temperature">—</span> <span class="unit">°C</span></div></div>
+    <div class="card"><small>MOTOR SPEED</small><div class="value"><span id="rpm">—</span> <span class="unit">RPM</span></div><small id="rpm-note">Encoder pulses: —</small></div>
+</section>
 
-            <div class="metrics-grid">
-                <div class="metric-card">
-                    <small>Voltage</small><br>
-                    <strong id="val-voltage">—</strong> V
-                </div>
-                <div class="metric-card">
-                    <small>Temperature</small><br>
-                    <strong id="val-temp">—</strong> °C
-                </div>
-                <div class="metric-card">
-                    <small>Vibration RMS</small><br>
-                    <strong id="val-vib">—</strong> <small>(limit 55)</small>
-                </div>
-                <div class="metric-card">
-                    <small>Acoustic RMS</small><br>
-                    <strong id="val-mic">—</strong>
-                    <span id="mic-badge" style="margin-left: 6px; font-size: 0.8em; color: #69f0ae;">NORMAL</span>
-                </div>
-            </div>
-
-            <div class="control-group" style="margin-top: 15px;">
-                <button id="reset-btn">Reset Fault</button>
-                <label style="cursor: pointer;">
-                    <input type="checkbox" id="fault-toggle" checked> Fault Detection Enabled
-                </label>
-            </div>
-
-            <h3 style="margin-top: 25px;">Motor Control</h3>
-            <div class="control-group">
-                <label>Speed: <span id="speed-val">0</span>%</label>
-                <input type="range" id="motor-speed" min="0" max="100" value="0">
-            </div>
+<section class="panel" style="margin-top:17px">
+    <h2>Vibration Monitor · ADXL335</h2>
+    <div class="row">
+        <div>
+            <div class="value"><span id="vib-rms">—</span> <span class="unit">ADC counts RMS</span></div>
+            <small class="muted">Vibration intensity across X, Y, Z. Threshold: 55</small>
         </div>
+        <strong id="vib-state">Starting sensor…</strong>
+    </div>
+    <p class="foot">Experimental threshold. Mount accelerometer securely on the stationary motor housing or support.</p>
+</section>
 
-        <!-- Current & RPM Chart -->
-        <div class="panel">
-            <canvas id="motorChart"></canvas>
+<section class="layout">
+    <div class="panel">
+        <h2>Live telemetry · last 60 seconds</h2>
+        <svg id="chart" class="chart" viewBox="0 0 660 200" preserveAspectRatio="none" aria-label="Current and voltage trend lines">
+            <path d="M0 50 H660 M0 100 H660 M0 150 H660" stroke="#26364b" stroke-width="1"/>
+            <polyline id="currentLine" fill="none" stroke="#5de2c1" stroke-width="2" points=""/>
+            <polyline id="voltageLine" fill="none" stroke="#ffbd75" stroke-width="2" points=""/>
+        </svg>
+        <div class="legend">
+            <span><i class="dot" style="background:#5de2c1"></i>Current (0–1000 mA)</span>
+            <span><i class="dot" style="background:#ffbd75"></i>Voltage (0–6 V)</span>
         </div>
-
-        <!-- Vibration / Acceleration Chart -->
-        <div class="panel" style="grid-column: span 2;">
-            <canvas id="vibrationChart" height="100"></canvas>
-        </div>
+        <div class="state" id="motor-state">&#9632; MOTOR STOPPED</div>
     </div>
 
-    <script src="app.js"></script>
+    <div class="panel">
+        <h2>Motor control</h2>
+        <div class="row">
+            <label for="duty" style="margin:0">Power / PWM duty</label>
+            <strong id="dutyLabel">70%</strong>
+        </div>
+        <input id="duty" type="range" min="15" max="100" value="70" step="5">
+
+        <div class="inputs">
+            <div>
+                <label for="direction">Direction</label>
+                <select id="direction">
+                    <option value="forward">Forward</option>
+                    <option value="reverse">Reverse</option>
+                </select>
+            </div>
+            <div>
+                <label for="seconds">Run time (seconds)</label>
+                <input id="seconds" type="number" min="0.2" max="10" step="0.1" value="2">
+            </div>
+        </div>
+
+        <div class="buttons">
+            <button id="start">&#9654; START</button>
+            <button id="continuous">&#8635; CONTINUOUS</button>
+            <button id="stop">&#9632; STOP</button>
+        </div>
+
+        <div class="safety-bar">
+            <button id="reset-btn">Reset Fault</button>
+            <label class="toggle-label">
+                <input type="checkbox" id="fault-toggle" checked>
+                Fault Detection Enabled
+            </label>
+        </div>
+
+        <p class="foot">Safety limits: 100% PWM max, 10 s timed max, 1.0 A current trip, 3 s heartbeat watchdog.</p>
+        <div id="error" role="alert"></div>
+    </div>
+</section>
+
+<section class="layout">
+    <div class="panel">
+        <h2>Warnings &amp; safety status</h2>
+        <ul id="alerts" class="alerts"><li class="ok">Waiting for telemetry…</li></ul>
+    </div>
+    <div class="panel">
+        <h2>Recent events</h2>
+        <div class="log" id="events">No events yet.</div>
+    </div>
+</section>
+
+<section class="panel" style="margin-top:17px">
+    <h2>Acoustic Fault Detection <small class="muted">· USB microphone</small></h2>
+    <div class="row" style="flex-wrap:wrap">
+        <div>
+            <div class="value"><span id="mic-rms">—</span> <span class="unit">RMS level</span></div>
+            <small class="muted">Normal baseline: 2750 RMS (threshold: 4000 RMS)</small>
+        </div>
+        <strong id="mic-state" style="color:#f4be7d">WAITING FOR USB MIC</strong>
+    </div>
+    <div class="bar-track"><div id="mic-bar"></div></div>
+    <p class="foot">Unusually loud sounds trigger an acoustic warning without stopping the motor.</p>
+</section>
+
+<div class="foot">Data logged to logs/motor_fault_log.csv on the BeagleY-AI. Current requires a verified 0.1 Ω shunt.</div>
+<script src="app.js"></script>
 </body>
 </html>

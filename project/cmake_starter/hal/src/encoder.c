@@ -1,143 +1,133 @@
 #include "hal/encoder.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <poll.h>
+#include <gpiod.h>
 #include <pthread.h>
-#include <string.h>
-#include <time.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
 
+#define ENC_CHIP_PATH  "/dev/gpiochip0"
+#define ENC_LINE       7U
+#define ENC_BUF_CAP    64U
+#define ENC_TIMEOUT_NS 150000000LL // 150 ms
 
-#define PULSES_PER_REV 210.0 
+static pthread_mutex_t enc_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t enc_thread;
+static bool enc_running = false;
+static bool enc_thread_started = false;
+static long enc_total_pulses = 0;
 
-static int fd_A = -1;
-static int fd_B = -1;
-static  int pinA_sysfs = 0;
-static int pinB_sysfs = 0;
+static struct gpiod_line_request *enc_req = NULL;
+static struct gpiod_edge_event_buffer *enc_buf = NULL;
 
-static volatile long pulse_cnt = 0;
-static volatile int is_running = 0;
-static pthread_t encoder_thread;
-static struct timespec last_time;
+static void *encoder_worker(void *arg) {
+    (void)arg;
 
-static void write_sysfs(const char* path, const char* value) {
-    FILE* f = fopen(path, "w");
-    if (f) {
-        fputs(value, f);
-        fclose(f);
-    } else {
-        perror("Failed to write to sysfs");
-    }
+    while (true) {
+        pthread_mutex_lock(&enc_lock);
+        bool keep_going = enc_running;
+        pthread_mutex_unlock(&enc_lock);
+        if (!keep_going) {
+            break;
+        }
 
-}
-
-// background thread to catch hardware edge interrupts 
-static void* encoder_worker(void* arg) {
-
-    (void)arg; // Unused parameter
-    struct pollfd pfd;
-    pfd.fd = fd_A;
-    pfd.events = POLLPRI | POLLERR;
-    char buffer[4];
-
-
-    while (is_running) {
-        int ret = poll(&pfd, 1, 10); 
-        if (ret > 0 && (pfd.revents & POLLPRI)) {
-            if (pfd.revents & POLLPRI) {
-                lseek(fd_A, 0, SEEK_SET);
-                read(fd_A, buffer, sizeof(buffer));
-
-                lseek(fd_B, 0, SEEK_SET);
-                if (read(fd_B, buffer, sizeof(buffer)) > 0) {
-                    if (buffer[0] == '1') {
-                        pulse_cnt++;
-                    } else {
-                        pulse_cnt--;
-                    }
-                }
+        int ret = gpiod_line_request_wait_edge_events(enc_req, ENC_TIMEOUT_NS);
+        if (ret > 0) {
+            int count = gpiod_line_request_read_edge_events(enc_req, enc_buf, ENC_BUF_CAP);
+            if (count > 0) {
+                pthread_mutex_lock(&enc_lock);
+                enc_total_pulses += count;
+                pthread_mutex_unlock(&enc_lock);
             }
-
         }
     }
 
     return NULL;
 }
 
-int encoder_init(int pinA, int pinB) {
-    pinA_sysfs = pinA;
-    pinB_sysfs = pinB;
-
-    char path[128], pinA_str[16], pinB_str[16];
-
-    sprintf(pinA_str, "%d", pinA);
-    sprintf(pinB_str, "%d", pinB);
-
-    write_sysfs("/sys/class/gpio/export", pinA_str);
-    write_sysfs("/sys/class/gpio/export", pinB_str);
-    usleep(100000); // Wait for sysfs to create the files
-
-    sprintf(path, "/sys/class/gpio/gpio%s/direction", pinA_str);
-    write_sysfs(path, "in");
-
-    sprintf(path, "/sys/class/gpio/gpio%s/direction", pinB_str);
-    write_sysfs(path, "in");
-    
-    sprintf(path, "/sys/class/gpio/gpio%s/edge", pinA_str);
-    write_sysfs(path, "rising");
-
-    sprintf(path, "/sys/class/gpio/gpio%s/value", pinA_str);
-    fd_A = open(path, O_RDONLY | O_NONBLOCK);
-
-    sprintf(path, "/sys/class/gpio/gpio%s/value", pinB_str);
-    fd_B = open(path, O_RDONLY | O_NONBLOCK);
-
-    clock_gettime(CLOCK_MONOTONIC, &last_time);
-    is_running = 1;
-    pthread_create(&encoder_thread, NULL, encoder_worker, NULL);
-
-
-    return 0;
-}
-
-int encoder_get_rpm(void) {
-    struct timespec current_time;
-    clock_gettime(CLOCK_MONOTONIC, &current_time);
-
-    double elapsed_time = (current_time.tv_sec - last_time.tv_sec) + 
-                          (current_time.tv_nsec - last_time.tv_nsec) / 1e9;
-
-    long pulses = pulse_cnt;
-    pulse_cnt = 0; // reset pulse count for next measurement
-    last_time = current_time;
-
-    if (elapsed_time > 0.0) {
-        double revolutions = pulses / PULSES_PER_REV;
-        double rpm = (revolutions / elapsed_time) * 60.0;
-
-        return (int)rpm;
+bool encoder_init(void) {
+    pthread_mutex_lock(&enc_lock);
+    if (enc_running) {
+        pthread_mutex_unlock(&enc_lock);
+        return true;
     }
 
-    return 0;
+    struct gpiod_chip *chip = gpiod_chip_open(ENC_CHIP_PATH);
+    if (chip == NULL) {
+        perror("encoder_init: failed to open " ENC_CHIP_PATH);
+        pthread_mutex_unlock(&enc_lock);
+        return false;
+    }
+
+    struct gpiod_line_settings *settings = gpiod_line_settings_new();
+    struct gpiod_line_config *line_cfg = gpiod_line_config_new();
+    struct gpiod_request_config *req_cfg = gpiod_request_config_new();
+    const unsigned int offset = ENC_LINE;
+
+    if (settings != NULL && line_cfg != NULL && req_cfg != NULL) {
+        gpiod_line_settings_set_direction(settings, GPIOD_LINE_DIRECTION_INPUT);
+        gpiod_line_settings_set_edge_detection(settings, GPIOD_LINE_EDGE_RISING);
+
+        if (gpiod_line_config_add_line_settings(line_cfg, &offset, 1, settings) == 0) {
+            gpiod_request_config_set_consumer(req_cfg, "mfds-encoder");
+            enc_req = gpiod_chip_request_lines(chip, req_cfg, line_cfg);
+        }
+    }
+
+    if (req_cfg != NULL) gpiod_request_config_free(req_cfg);
+    if (line_cfg != NULL) gpiod_line_config_free(line_cfg);
+    if (settings != NULL) gpiod_line_settings_free(settings);
+    gpiod_chip_close(chip);
+
+    if (enc_req == NULL) {
+        perror("encoder_init: failed to request rising-edge events");
+        pthread_mutex_unlock(&enc_lock);
+        return false;
+    }
+
+    enc_buf = gpiod_edge_event_buffer_new(ENC_BUF_CAP);
+    if (enc_buf == NULL) {
+        perror("encoder_init: failed to allocate event buffer");
+        gpiod_line_request_release(enc_req);
+        enc_req = NULL;
+        pthread_mutex_unlock(&enc_lock);
+        return false;
+    }
+
+    enc_total_pulses = 0;
+    enc_running = true;
+    pthread_mutex_unlock(&enc_lock);
+
+    if (pthread_create(&enc_thread, NULL, encoder_worker, NULL) != 0) {
+        perror("encoder_init: failed to spawn encoder thread");
+        encoder_cleanup();
+        return false;
+    }
+    enc_thread_started = true;
+    return true;
+}
+
+long encoder_get_total_pulses(void) {
+    pthread_mutex_lock(&enc_lock);
+    long pulses = enc_total_pulses;
+    pthread_mutex_unlock(&enc_lock);
+    return pulses;
 }
 
 void encoder_cleanup(void) {
-    is_running = 0;
-    pthread_join(encoder_thread, NULL);
+    pthread_mutex_lock(&enc_lock);
+    enc_running = false;
+    pthread_mutex_unlock(&enc_lock);
 
-    if (fd_A >= 0) {
-        close(fd_A);
+    if (enc_thread_started) {
+        pthread_join(enc_thread, NULL);
+        enc_thread_started = false;
     }
-
-    if (fd_B >= 0) {
-        close(fd_B);
+    if (enc_buf != NULL) {
+        gpiod_edge_event_buffer_free(enc_buf);
+        enc_buf = NULL;
     }
-
-    char pinA_str[16], pinB_str[16];
-    sprintf(pinA_str, "%d", pinA_sysfs);
-    sprintf(pinB_str, "%d", pinB_sysfs);
-    write_sysfs("/sys/class/gpio/unexport", pinA_str);
-    write_sysfs("/sys/class/gpio/unexport", pinB_str);
+    if (enc_req != NULL) {
+        gpiod_line_request_release(enc_req);
+        enc_req = NULL;
+    }
 }
-
